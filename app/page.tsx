@@ -787,6 +787,7 @@ export default function Home() {
             mptokenIssuanceID: finalMPTId,
             amount: tokensToMint.toString(),
             issuerAddress: issuerAddress,
+            paymentTxHash: txHash,
             network: effectiveNetwork
           }),
         });
