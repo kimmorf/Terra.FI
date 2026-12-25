@@ -4,6 +4,7 @@ import { getPrismaClient } from '@/lib/prisma';
 import { decryptSecret } from '@/lib/utils/crypto';
 import { mintMPTToHolder } from '@/lib/xrpl/mpt-helpers';
 import type { XRPLNetwork } from '@/lib/xrpl/pool';
+import { auth } from '@/lib/auth';
 
 const MintSchema = z.object({
     // Identificação da carteira emissora
@@ -58,6 +59,17 @@ const MintSchema = z.object({
  */
 export async function POST(request: NextRequest) {
     try {
+        const session = await auth.api.getSession({
+            headers: request.headers,
+        });
+
+        if (!session?.user?.id) {
+            return NextResponse.json(
+                { error: 'Não autenticado' },
+                { status: 401 }
+            );
+        }
+
         const body = await request.json();
         const validated = MintSchema.parse(body);
 
@@ -73,6 +85,32 @@ export async function POST(request: NextRequest) {
         } = validated;
 
         const prisma = getPrismaClient();
+        if (!prisma) {
+            return NextResponse.json(
+                { error: 'DATABASE_URL não configurada. Banco de dados indisponível.' },
+                { status: 503 }
+            );
+        }
+
+        const authenticatedUser = await prisma.user.findUnique({
+            where: { id: session.user.id },
+            select: { id: true, walletAddress: true },
+        });
+        const sessionWalletAddress = (session.user as any).walletAddress || authenticatedUser?.walletAddress;
+
+        if (!authenticatedUser || !sessionWalletAddress) {
+            return NextResponse.json(
+                { error: 'Usuário autenticado não possui carteira vinculada' },
+                { status: 403 }
+            );
+        }
+
+        if (sessionWalletAddress !== holderAddress) {
+            return NextResponse.json(
+                { error: 'Carteira destino não corresponde ao usuário autenticado' },
+                { status: 403 }
+            );
+        }
 
         let issuerAddress = rawIssuerAddress;
         let issuerSeed = rawIssuerSeed;
@@ -80,13 +118,6 @@ export async function POST(request: NextRequest) {
 
         // Se walletId foi fornecido, buscar credenciais do banco
         if (walletId) {
-            if (!prisma) {
-                return NextResponse.json(
-                    { error: 'DATABASE_URL não configurada. Configure o banco para usar walletId.' },
-                    { status: 503 }
-                );
-            }
-
             const wallet = await prisma.serviceWallet.findUnique({
                 where: { id: walletId }
             });
@@ -111,13 +142,6 @@ export async function POST(request: NextRequest) {
             network = wallet.network as XRPLNetwork;
         } else if (issuerAddress && !issuerSeed) {
             // Se walletId não foi fornecido, mas temos o issuerAddress, tentar encontrar a carteira
-            if (!prisma) {
-                return NextResponse.json(
-                    { error: 'DATABASE_URL não configurada. Configure o banco para usar walletId.' },
-                    { status: 503 }
-                );
-            }
-
             const wallet = await prisma.serviceWallet.findFirst({
                 where: {
                     address: issuerAddress,
@@ -191,22 +215,6 @@ export async function POST(request: NextRequest) {
         // Registrar a transação no banco de dados para o portfólio do usuário
         if (prisma) {
             try {
-                // Tentar encontrar o usuário pelo holderAddress
-                let user = await prisma.user.findUnique({
-                    where: { walletAddress: holderAddress }
-                });
-
-                // Se não existe, podemos criar um "shadow user" para rastrear o portfólio
-                if (!user) {
-                    user = await prisma.user.create({
-                        data: {
-                            name: `Holder ${holderAddress.slice(0, 8)}`,
-                            walletAddress: holderAddress,
-                            email: null,
-                        }
-                    });
-                }
-
                 // Tentar encontrar se este MPT pertence a um projeto (opcional)
                 const mptIssuance = await prisma.mPTIssuance.findFirst({
                     where: { xrplIssuanceId: mptokenIssuanceID }
@@ -216,7 +224,7 @@ export async function POST(request: NextRequest) {
                 await prisma.purchase.create({
                     data: {
                         purchaseId: `mint_${txHash.slice(0, 16)}`,
-                        userId: user.id,
+                        userId: authenticatedUser.id,
                         projectId: null, // Pode ser expandido se houver mapeamento MPT <-> Project
                         amount: parseFloat(amount),
                         currency: 'MPT',
@@ -233,7 +241,7 @@ export async function POST(request: NextRequest) {
                         }
                     }
                 });
-                console.log(`[API MPT Mint] Registro de compra criado para o usuário ${user.id}`);
+                console.log(`[API MPT Mint] Registro de compra criado para o usuário ${authenticatedUser.id}`);
             } catch (dbError: any) {
                 console.error('[API MPT Mint] Erro ao registrar compra no banco:', dbError.message);
                 // Não falha a requisição principal se o log falhar, mas avisamos no console
