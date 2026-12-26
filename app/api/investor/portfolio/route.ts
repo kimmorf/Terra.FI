@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 /**
  * GET /api/investor/portfolio
  * 
- * Retorna o portfólio unificado do investidor logado ou pela carteira fornecida.
+ * Retorna o portfólio unificado do investidor logado.
  * Inclui investimentos em projetos padrão e aquisições de tokens MPT.
  */
 export async function GET(request: NextRequest) {
@@ -25,19 +25,7 @@ export async function GET(request: NextRequest) {
             headers: request.headers,
         });
 
-        // Se não tem sessão, tentar buscar pelo walletAddress da query
-        const { searchParams } = new URL(request.url);
-        const queryWallet = searchParams.get('walletAddress');
-
-        let userId = session?.user?.id;
-        let walletAddress = (session?.user as any)?.walletAddress || queryWallet;
-
-        if (!userId && walletAddress) {
-            const user = await prisma.user.findUnique({
-                where: { walletAddress: walletAddress }
-            });
-            userId = user?.id;
-        }
+        const userId = session?.user?.id;
 
         if (!userId) {
             return NextResponse.json({ error: 'Não autenticado' }, { status: 401 });
